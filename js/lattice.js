@@ -10,6 +10,16 @@
  * kicks standing in for a heat bath. The pointer pushes atoms away from it,
  * which launches a wave packet through the bonds. Bonds brighten with the
  * local displacement, so the wavefront is visible as it spreads and decays.
+ *
+ * When nobody touches the page, a gentle pulse starts at a random point every
+ * few seconds (sometimes two in quick succession), so the lattice still shows
+ * what it does. Pointer input pauses these pulses for a few seconds.
+ *
+ * The model is linear, so the displacement is kept as two fields that add up:
+ * the heat bath and ambient pulses (drawn in the cool accent) and the waves
+ * the visitor starts with the pointer (drawn in laser red, added on top of
+ * the page with a faint halo). Where both are present, red wins. The pointer
+ * field is only stepped while one of its waves is still alive.
  */
 (function () {
   'use strict';
@@ -38,9 +48,27 @@
   var DEEP_IDLE_FRAME = 1000 / 12;
   var MAX_ATOMS = 4500;       // the bond length grows on very large viewports to stay under this
 
+  // Ambient pulses: gentler than a click, about as strong as a pointer stroke.
+  var AMBIENT_FIRST = [900, 1600];   // ms after start: [min, spread]
+  var AMBIENT_EVERY = [2500, 2500];  // ms between pulses: [min, spread]
+  var AMBIENT_PAUSE = 4000;          // ms after pointer input before pulses resume
+  var AMBIENT_PAIR = 0.25;           // chance of a second pulse close by
+  var AMBIENT_AMP = 3.2;             // a click is 5.5
+  var AMBIENT_SIGMA = 2.4;           // pulse width, in bond lengths
+  var AMBIENT_LIVE = 1800;           // ms a pulse needs before it has faded
+  var AMBIENT_FRAME = 1000 / 30;     // frame interval while a pulse is alive and the pointer is idle
+
   var ALPHA = [0.1, 0.18, 0.28, 0.42, 0.6];
   var STROKE = ALPHA.map(function (a) { return 'rgba(' + RGB + ', ' + a + ')'; });
   var FILL = ALPHA.map(function (a) { return 'rgba(' + RGB + ', ' + Math.min(1, a + 0.22) + ')'; });
+
+  // Pointer waves: saturated red that runs hotter and whiter at high amplitude.
+  // Index = brightness level (level 0, the resting lattice, is never red).
+  var RED_STROKE = [null, 'rgba(255, 42, 42, 0.3)', 'rgba(255, 48, 40, 0.44)', 'rgba(255, 64, 48, 0.6)', 'rgba(255, 120, 96, 0.78)'];
+  var RED_FILL = [null, null, 'rgba(255, 70, 56, 0.6)', 'rgba(255, 130, 110, 0.8)', 'rgba(255, 214, 204, 0.92)'];
+  var RED_HALO = [null, null, null, 'rgba(255, 36, 36, 0.09)', 'rgba(255, 50, 40, 0.14)'];
+  var RED_MIN = 0.6;   // px of pointer-field displacement for an atom to draw red
+  var RED_DEAD = 0.02; // below this everywhere, the pointer field has died out
 
   var reduceMQ = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
   function reduced() { return !!(reduceMQ && reduceMQ.matches); }
@@ -48,10 +76,12 @@
   var W = 0, H = 0, dpr = 1, bond = 19;
   var n = 0, nBonds = 0;
   var X, Y, UX, UY, VX, VY, AX, AY, PX, PY, E, NB, BA, BB;
+  var RX, RY, RVX, RVY, RED, redAlive = false; // pointer field and per-atom red flag
   var cache = document.createElement('canvas');
 
   var running = false, raf = 0, timer = 0, last = 0, lastDraw = 0, acc = 0, lastKick = -1e9;
   var ptr = { x: 0, y: 0, lx: 0, ly: 0, inside: false, moved: false, pulse: null };
+  var ambientAt = 0, ambientPair = null, lastAmbient = -1e9, lastInput = -1e9;
 
   // Honeycomb lattice with bond length b, rotated by theta about the centre,
   // covering the w x h box plus a margin. Returns positions and A-B bonds.
@@ -135,6 +165,10 @@
     AX = new Float32Array(n); AY = new Float32Array(n);
     PX = new Float32Array(n); PY = new Float32Array(n);
     E = new Float32Array(n);
+    RX = new Float32Array(n); RY = new Float32Array(n);
+    RVX = new Float32Array(n); RVY = new Float32Array(n);
+    RED = new Uint8Array(n);
+    redAlive = false;
     NB = new Int32Array(n * 3).fill(-1);
     var cnt = new Uint8Array(n);
     for (var k = 0; k < nBonds; k++) {
@@ -166,28 +200,46 @@
   }
 
   function step() {
-    var i, k, o, j, ux, uy, lx, ly;
+    advance(UX, UY, VX, VY, NOISE);
+    if (redAlive && advance(RX, RY, RVX, RVY, 0) < RED_DEAD) {
+      RX.fill(0); RY.fill(0); RVX.fill(0); RVY.fill(0);
+      redAlive = false;
+    }
+  }
+
+  // One step of the mass-spring network for one field. Returns the largest
+  // displacement or velocity component, which tells when a field has died out.
+  function advance(ux0, uy0, vx0, vy0, noise) {
+    var i, k, o, j, ux, uy, lx, ly, big = 0;
     for (i = 0; i < n; i++) {
-      o = i * 3; ux = UX[i]; uy = UY[i]; lx = 0; ly = 0;
+      o = i * 3; ux = ux0[i]; uy = uy0[i]; lx = 0; ly = 0;
       for (k = 0; k < 3; k++) {
         j = NB[o + k];
         if (j < 0) break;
-        lx += UX[j] - ux;
-        ly += UY[j] - uy;
+        lx += ux0[j] - ux;
+        ly += uy0[j] - uy;
       }
       AX[i] = K * lx - PIN * ux;
       AY[i] = K * ly - PIN * uy;
     }
     for (i = 0; i < n; i++) {
-      VX[i] += AX[i] - DAMP * VX[i] + NOISE * (Math.random() - 0.5);
-      VY[i] += AY[i] - DAMP * VY[i] + NOISE * (Math.random() - 0.5);
-      UX[i] += VX[i];
-      UY[i] += VY[i];
+      vx0[i] += AX[i] - DAMP * vx0[i] + noise * (Math.random() - 0.5);
+      vy0[i] += AY[i] - DAMP * vy0[i] + noise * (Math.random() - 0.5);
+      ux0[i] += vx0[i];
+      uy0[i] += vy0[i];
+      if (!noise) {
+        ux = Math.abs(ux0[i]) + Math.abs(vx0[i]) + Math.abs(uy0[i]) + Math.abs(vy0[i]);
+        if (ux > big) big = ux;
+      }
     }
+    return big;
   }
 
-  // Radial push around (x, y): zero at the centre, largest at sigma.
-  function kick(x, y, amp, sigma) {
+  // Radial push around (x, y): zero at the centre, largest at sigma. With red
+  // set, the push goes into the pointer field.
+  function kick(x, y, amp, sigma, red) {
+    var vx = red ? RVX : VX, vy = red ? RVY : VY;
+    if (red) redAlive = true;
     var r = 3 * sigma, r2 = r * r, inv = 1 / (2 * sigma * sigma);
     for (var i = 0; i < n; i++) {
       var dx = X[i] - x, dy = Y[i] - y;
@@ -195,8 +247,8 @@
       var d2 = dx * dx + dy * dy;
       if (d2 > r2 || d2 < 1e-6) continue;
       var w = (amp / sigma) * Math.exp(-d2 * inv);
-      VX[i] += w * dx;
-      VY[i] += w * dy;
+      vx[i] += w * dx;
+      vy[i] += w * dy;
     }
   }
 
@@ -206,8 +258,14 @@
     ctx.drawImage(cache, 0, 0);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
+    var red = redAlive, r2 = RED_MIN * RED_MIN, rx, ry;
     for (i = 0; i < n; i++) {
       ux = UX[i]; uy = UY[i];
+      if (red) {
+        rx = RX[i]; ry = RY[i];
+        RED[i] = rx * rx + ry * ry > r2 ? 1 : 0;
+        ux += rx; uy += ry;
+      }
       m2 = ux * ux + uy * uy;
       E[i] = m2;
       if (m2 > UMAX * UMAX) { f = UMAX / Math.sqrt(m2); ux *= f; uy *= f; }
@@ -216,17 +274,25 @@
     }
 
     var lines = [new Path2D(), new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+    var rlines = red ? [null, new Path2D(), new Path2D(), new Path2D(), new Path2D()] : null;
+    var anyRed = false, path;
     for (k = 0; k < nBonds; k++) {
       p = BA[k]; q = BB[k];
       L = level(Math.sqrt(E[p] > E[q] ? E[p] : E[q]));
-      lines[L].moveTo(PX[p], PY[p]);
-      lines[L].lineTo(PX[q], PY[q]);
+      path = lines[L];
+      if (red && L > 0 && (RED[p] || RED[q])) { path = rlines[L]; anyRed = true; }
+      path.moveTo(PX[p], PY[p]);
+      path.lineTo(PX[q], PY[q]);
     }
     var dots = [null, null, new Path2D(), new Path2D(), new Path2D()];
+    var rdots = red ? [null, null, new Path2D(), new Path2D(), new Path2D()] : null;
     var any = false;
     for (i = 0; i < n; i++) {
       L = level(Math.sqrt(E[i]));
-      if (L >= 2) { dots[L].rect(PX[i] - 0.9, PY[i] - 0.9, 1.8, 1.8); any = true; }
+      if (L >= 2) {
+        (red && RED[i] ? rdots : dots)[L].rect(PX[i] - 0.9, PY[i] - 0.9, 1.8, 1.8);
+        any = true;
+      }
     }
 
     for (L = 0; L < 5; L++) {
@@ -240,6 +306,60 @@
         ctx.fill(dots[L]);
       }
     }
+    if (anyRed) {
+      // Additive, like light on a dark surface: a wide faint halo, then the core.
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.lineWidth = 3.5;
+      for (L = 3; L < 5; L++) {
+        ctx.strokeStyle = RED_HALO[L];
+        ctx.stroke(rlines[L]);
+      }
+      ctx.lineWidth = 1;
+      for (L = 1; L < 5; L++) {
+        ctx.strokeStyle = RED_STROKE[L];
+        ctx.stroke(rlines[L]);
+      }
+      for (L = 2; L < 5; L++) {
+        ctx.fillStyle = RED_FILL[L];
+        ctx.fill(rdots[L]);
+      }
+      ctx.globalCompositeOperation = 'source-over';
+    }
+  }
+
+  function rand(a) { return a[0] + a[1] * Math.random(); }
+
+  // Start an ambient pulse when one is due, unless the pointer was used in
+  // the last AMBIENT_PAUSE ms. Points stay away from the viewport edges.
+  function ambient(now) {
+    if (ambientPair && now >= ambientPair[2]) {
+      kick(ambientPair[0], ambientPair[1], AMBIENT_AMP * (0.7 + 0.3 * Math.random()), AMBIENT_SIGMA * bond);
+      ambientPair = null;
+      lastAmbient = now;
+    }
+    if (now < ambientAt) return;
+    if (now - lastInput < AMBIENT_PAUSE) {
+      ambientAt = lastInput + AMBIENT_PAUSE + 1000 * Math.random();
+      return;
+    }
+    var x = W * (0.08 + 0.84 * Math.random()), y = H * (0.08 + 0.84 * Math.random());
+    kick(x, y, AMBIENT_AMP * (0.8 + 0.4 * Math.random()), AMBIENT_SIGMA * bond);
+    lastAmbient = now;
+    if (Math.random() < AMBIENT_PAIR) {
+      var a = 2 * Math.PI * Math.random(), r = bond * (4 + 3 * Math.random());
+      ambientPair = [x + r * Math.cos(a), y + r * Math.sin(a), now + 250 + 450 * Math.random()];
+    }
+    ambientAt = now + rand(AMBIENT_EVERY);
+  }
+
+  // Minimum time between frames: every refresh for 3 s after pointer input,
+  // 30 fps while an ambient pulse is alive, then 24 fps, and 12 fps once the
+  // pointer has been idle for 10 s and no pulse is alive.
+  function pace(now) {
+    var quiet = now - lastKick;
+    if (quiet <= IDLE_AFTER) return 0;
+    if (now - lastAmbient < AMBIENT_LIVE) return AMBIENT_FRAME;
+    return quiet > DEEP_IDLE_AFTER ? DEEP_IDLE_FRAME : IDLE_FRAME;
   }
 
   function level(m) {
@@ -269,23 +389,24 @@
 
   function frame(now) {
     raf = 0;
-    var quiet = now - lastKick;
-    var minFrame = quiet > DEEP_IDLE_AFTER ? DEEP_IDLE_FRAME : quiet > IDLE_AFTER ? IDLE_FRAME : 0;
+    var minFrame = pace(now);
     var input = ptr.moved || ptr.pulse;
     if (!input && now - lastDraw < minFrame) {
       schedule(minFrame - (now - lastDraw));
       return;
     }
 
+    ambient(now);
+
     if (ptr.pulse) {
-      kick(ptr.pulse[0], ptr.pulse[1], CLICK_AMP, 2.2 * bond);
+      kick(ptr.pulse[0], ptr.pulse[1], CLICK_AMP, 2.2 * bond, true);
       ptr.pulse = null;
       lastKick = now;
     }
     if (ptr.moved) {
       var d = Math.hypot(ptr.x - ptr.lx, ptr.y - ptr.ly);
       if (d > 0.5) {
-        kick(ptr.x, ptr.y, Math.min(d, 50) * MOVE_GAIN, 1.5 * bond);
+        kick(ptr.x, ptr.y, Math.min(d, 50) * MOVE_GAIN, 1.5 * bond, true);
         lastKick = now;
       }
       ptr.lx = ptr.x; ptr.ly = ptr.y; ptr.moved = false;
@@ -299,8 +420,7 @@
 
     draw();
     lastDraw = now;
-    quiet = now - lastKick; // a kick in this frame restarts the full frame rate
-    schedule(quiet > DEEP_IDLE_AFTER ? DEEP_IDLE_FRAME : quiet > IDLE_AFTER ? IDLE_FRAME : 0);
+    schedule(pace(now)); // a kick in this frame restarts the full frame rate
   }
 
   function update() {
@@ -309,6 +429,9 @@
       running = true;
       last = performance.now();
       acc = 0;
+      // Also after the tab comes back: the first pulse follows shortly, never at once.
+      ambientAt = last + rand(AMBIENT_FIRST);
+      ambientPair = null;
       raf = requestAnimationFrame(frame);
     } else if (!go && running) {
       running = false;
@@ -317,6 +440,12 @@
       raf = 0;
       timer = 0;
     }
+  }
+
+  // Real pointer activity takes precedence over the ambient pulses.
+  function input() {
+    lastInput = performance.now();
+    ambientPair = null;
   }
 
   function local(e) {
@@ -330,6 +459,7 @@
   // works over text, images and links as well.
   window.addEventListener('pointermove', function (e) {
     if (!running) return;
+    input();
     var p = local(e);
     if (!p) { ptr.inside = false; return; }
     if (!ptr.inside) { ptr.lx = p[0]; ptr.ly = p[1]; ptr.inside = true; }
@@ -339,6 +469,7 @@
 
   window.addEventListener('pointerdown', function (e) {
     if (!running) return;
+    input();
     var p = local(e);
     if (p) { ptr.pulse = p; wake(); }
   }, { passive: true });
@@ -375,6 +506,8 @@
     var onReduce = function () {
       if (reduced()) {
         UX.fill(0); UY.fill(0); VX.fill(0); VY.fill(0);
+        RX.fill(0); RY.fill(0); RVX.fill(0); RVY.fill(0);
+        redAlive = false;
         update();
         draw();
       } else {
