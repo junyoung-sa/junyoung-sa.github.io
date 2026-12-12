@@ -437,31 +437,329 @@ main,
   color: var(--accent);
 }
 
-/* Figures attached to entries (white-background plots on the dark page) */
+/* Figure plates: each figure sits on a toned plate inside a hairline viewport
+   with accent corner brackets. The plot is multiplied onto the neutral plate,
+   so its white background takes the plate tone and every data colour keeps
+   its hue (a uniform ~18% dimming, no inversion). */
 
 .fig {
-  width: 360px;
+  --fig-w: 320px;
+  --fig-line: rgba(143, 211, 216, 0.26);
+  --plate: #d0d3d2;
+  --plate-lit: #dcdfde;
+  --tick: 10px;
+  width: var(--fig-w);
   max-width: 100%;
-  margin: 18px 0 0;
+  margin: 0;
 }
 
-.fig-panel {
+.fig-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  line-height: 1.6;
+  text-transform: uppercase;
+}
+
+.fig-no {
+  flex: none;
+  color: var(--accent);
+}
+
+.fig-rule {
+  flex: 1 1 auto;
+  min-width: 16px;
+  height: 1px;
+  background: var(--line-strong);
+  transition: background-color 0.2s;
+}
+
+.fig-tag {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* The viewport: hairline frame, faint honeycomb in the margin, corner brackets. */
+.fig-view,
+.lb-view {
+  position: relative;
+  display: block;
+  padding: 12px;
+  border: 1px solid var(--fig-line);
+  background-color: var(--bg);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12.124' height='21'%3E%3Cpath d='M0 3.5L6.062 0L12.124 3.5M0 3.5V10.5L6.062 14L12.124 10.5M6.062 14V21' fill='none' stroke='%238fd3d8' stroke-opacity='0.11' stroke-width='0.75'/%3E%3C/svg%3E");
+  background-size: 12.124px 21px;
+  background-position: center;
+  color: inherit;
+  text-decoration: none;
+  transition: border-color 0.2s;
+}
+
+.fig-view {
+  cursor: zoom-in;
+}
+
+.fig-view:focus-visible {
+  outline-offset: 6px;
+}
+
+/* Registration ticks at the middle of the top and bottom edges, pointing out. */
+.fig-view::before,
+.fig-view::after,
+.lb-view::before,
+.lb-view::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  width: 1px;
+  height: 5px;
+  background: var(--fig-line);
+  transition: background-color 0.2s;
+}
+
+.fig-view::before,
+.lb-view::before {
+  top: -6px;
+}
+
+.fig-view::after,
+.lb-view::after {
+  bottom: -6px;
+}
+
+.fig-corner {
+  position: absolute;
+  width: var(--tick);
+  height: var(--tick);
+  border: 0 solid var(--accent);
+  opacity: 0.8;
+  transition: width 0.2s ease, height 0.2s ease, opacity 0.2s;
+}
+
+.fig-corner.tl { top: -1px; left: -1px; border-top-width: 1px; border-left-width: 1px; }
+.fig-corner.tr { top: -1px; right: -1px; border-top-width: 1px; border-right-width: 1px; }
+.fig-corner.bl { bottom: -1px; left: -1px; border-bottom-width: 1px; border-left-width: 1px; }
+.fig-corner.br { bottom: -1px; right: -1px; border-bottom-width: 1px; border-right-width: 1px; }
+
+/* Both plates share one size and aspect, so the two figures carry equal weight. */
+.fig-plate {
+  position: relative;
+  display: block;
+  isolation: isolate;
+  aspect-ratio: 10 / 11;
   padding: 10px;
-  border: 1px solid var(--line-strong);
-  background: #fff;
+  background: var(--plate);
+  transition: transform 0.25s ease, background-color 0.25s;
 }
 
-.fig img {
+.fig-plate img {
   display: block;
   width: 100%;
-  height: auto;
+  height: 100%;
+  object-fit: contain;
+  mix-blend-mode: multiply;
+}
+
+.fig-view:hover,
+.fig-view:focus-visible {
+  border-color: rgba(143, 211, 216, 0.36);
+}
+
+.fig-view:hover::before,
+.fig-view:hover::after,
+.fig-view:focus-visible::before,
+.fig-view:focus-visible::after {
+  background-color: var(--accent);
+}
+
+.fig-view:hover .fig-corner,
+.fig-view:focus-visible .fig-corner {
+  --tick: 26px;
+  opacity: 1;
+}
+
+.fig-view:hover .fig-plate,
+.fig-view:focus-visible .fig-plate {
+  background-color: var(--plate-lit);
+  transform: translateY(-2px);
+}
+
+.fig:has(.fig-view:hover) .fig-rule,
+.fig:has(.fig-view:focus-visible) .fig-rule {
+  background: rgba(143, 211, 216, 0.4);
 }
 
 .fig figcaption {
-  margin-top: 10px;
+  margin-top: 12px;
   color: var(--muted);
   font-size: 13px;
   line-height: 1.5;
+}
+
+/* Papers & Talks: text left, a consistent figure column right. */
+.section-body-figs {
+  max-width: none;
+}
+
+.section-body-figs .entry {
+  grid-template-columns: 136px minmax(0, 1fr) 320px;
+  column-gap: 24px;
+}
+
+.section-body-figs .entry > div {
+  max-width: 32rem;
+}
+
+.section-body-figs .fig {
+  grid-column: 3;
+  grid-row: 1;
+  margin-left: 16px;
+  width: auto;
+}
+
+/* Lightbox (built by js/main.js on a native <dialog>). */
+
+.lightbox {
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: 24px var(--pad);
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  overflow: auto;
+}
+
+.lightbox[open] {
+  display: grid;
+  place-items: center;
+}
+
+.lightbox::backdrop {
+  background: rgba(11, 12, 13, 0.93);
+}
+
+.lb-inner {
+  --fig-line: rgba(143, 211, 216, 0.3);
+  --tick: 28px;
+  display: grid;
+  gap: 14px;
+  width: fit-content;
+  max-width: 100%;
+}
+
+.lb-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.lb-head .fig-label {
+  flex: 1 1 auto;
+  margin: 0;
+}
+
+.lb-close {
+  flex: none;
+  cursor: pointer;
+}
+
+.lb-close kbd {
+  margin-left: 6px;
+  color: var(--muted);
+  font: inherit;
+}
+
+.lb-view {
+  padding: 16px;
+  cursor: zoom-out;
+}
+
+.lb-view .fig-corner {
+  opacity: 1;
+}
+
+.lb-view .fig-plate {
+  aspect-ratio: auto;
+  padding: 16px;
+}
+
+.lb-view img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: calc(100vw - 2 * var(--pad) - 66px);
+  max-height: calc(100vh - 210px);
+  max-height: calc(100svh - 210px);
+  mix-blend-mode: multiply;
+}
+
+.lb-caption {
+  width: 0;
+  min-width: 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .lightbox[open] {
+    animation: lb-in 0.18s ease-out;
+  }
+
+  .lightbox[open] .fig-corner {
+    animation: lb-corner 0.32s ease-out;
+  }
+}
+
+@keyframes lb-in {
+  from { opacity: 0; }
+}
+
+@keyframes lb-corner {
+  from { width: 8px; height: 8px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fig-view,
+  .fig-view::before,
+  .fig-view::after,
+  .fig-corner,
+  .fig-plate,
+  .fig-rule {
+    transition: none;
+  }
+
+  .fig-view:hover .fig-plate,
+  .fig-view:focus-visible .fig-plate {
+    transform: none;
+  }
+}
+
+/* Between tablet and wide desktop the figure drops below the entry text. */
+@media (max-width: 1180px) {
+  .section-body-figs {
+    max-width: 720px;
+  }
+
+  .section-body-figs .entry {
+    grid-template-columns: 136px minmax(0, 1fr);
+  }
+
+  .section-body-figs .fig {
+    grid-column: 2;
+    grid-row: auto;
+    width: 320px;
+    margin: 20px 0 0;
+  }
 }
 
 /* Stack and contact rows */
@@ -588,6 +886,17 @@ main,
   .rows div {
     grid-template-columns: minmax(0, 1fr);
     gap: 4px;
+  }
+
+  .section-body-figs .entry {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .section-body-figs .fig {
+    grid-column: 1;
+    width: 100%;
+    max-width: 420px;
+    margin-top: 18px;
   }
 
   .award {
