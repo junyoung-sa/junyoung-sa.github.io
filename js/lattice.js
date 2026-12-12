@@ -13,8 +13,9 @@
  * The model is linear, so the displacement of the upper layer is kept as
  * three fields that add up:
  *   heat     thermal shimmer, always on, drawn in the base accent;
- *   ambient  a soft pulse at a random point every second or two while nobody
- *            touches the page (slower, less damped waves), drawn in bright cyan;
+ *   ambient  while nobody touches the page, a pulse every two or three
+ *            seconds at a random point, like a click at about 70% strength
+ *            (fewer on small screens), drawn in bright cyan;
  *   pointer  waves the visitor starts by moving the pointer, clicking or
  *            scrolling, drawn in laser red. Where fields overlap, red wins.
  * Ambient and pointer fields are only stepped while one of their waves is
@@ -23,7 +24,8 @@
  * Interlayer coupling: every atom of the lower layer follows the nearest atom
  * of the upper layer through a first-order lag (COUPLE of its displacement,
  * time constant of a few steps), so a wave lights both layers, the lower one
- * a little weaker and later, and the moire stays visible inside the wave.
+ * a little later and at about 80% of the brightness, so the moire stays
+ * visible inside the wave.
  * The resting lower layer is a cached image; only its excited bonds are drawn
  * each frame.
  */
@@ -47,7 +49,14 @@
   var GAIN = 1.0;      // brightness levels per px above T0
   var UMAX = 9;        // drawn displacement is clamped to this (px)
   var MOVE_GAIN = 0.04;
-  var SCROLL_GAIN = 0.1;   // per px scrolled; stronger than a move, as the kicks land on one spot
+  // Scrolling moves the page under a resting pointer, so it is drawn as a
+  // virtual pointer sweeping with the content: each frame with any scroll it
+  // travels SCROLL_STEP px (at least a visible stroke, however small the
+  // delta: trackpads and momentum send many 1-10 px events), up to SWEEP
+  // bonds away, then starts again at the real pointer.
+  var SCROLL_STEP = [12, 40];
+  var SCROLL_GAIN = 0.08;  // kick per px of virtual travel (a pointer move is MOVE_GAIN)
+  var SWEEP = 5;
   var CLICK_AMP = 5.5;
   var IDLE_AFTER = 3000;      // ms without input before dropping the frame rate
   var IDLE_FRAME = 1000 / 24;
@@ -55,17 +64,26 @@
   var DEEP_IDLE_FRAME = 1000 / 12;
   var MAX_ATOMS = 4500;       // the bond length grows on very large viewports to stay under this
 
-  // Ambient pulses: about as strong as a click, wider, slower and longer-lived.
+  // Ambient pulses: each one looks like a click at about 70% strength (same
+  // springs and damping as the pointer field, a single sharp kick that flashes
+  // at the centre and rings outward). Their rate is set per screen area, so a
+  // phone sees about as many per square centimetre as a desktop.
   var AMBIENT_FIRST = [700, 900];    // ms after start: [min, spread]
-  var AMBIENT_EVERY = [1200, 1300];  // ms between pulses: [min, spread]
-  var AMBIENT_EXTRA = [0.35, 0.3];   // chance of a 2nd pulse elsewhere, and then of a 3rd
+  var AMBIENT_EVERY = [1800, 1200];  // ms between pulses on a 1440x900 viewport: [min, spread]
+  var AMBIENT_REF_AREA = 1440 * 900; // smaller viewports wait longer, up to AMBIENT_SLOWEST times
+  var AMBIENT_SLOWEST = 1.9;
+  var AMBIENT_GAP = 1200;            // never two pulse starts closer than this
+  var AMBIENT_EXTRA = [0.15, 0.15];    // wide screens only: chance of a 2nd pulse elsewhere, then of a 3rd
+  var AMBIENT_EXTRA_MIN_W = 1100;
+  var AMBIENT_SPACING = 0.4;         // min distance between live pulses, fraction of the shorter side
   var AMBIENT_PAUSE = 4000;          // ms after pointer input before pulses resume
-  var AMBIENT_AMP = 4.0;             // in the softer field this lights about as much as a click
-  var AMBIENT_SIGMA = 3.75;          // pulse width, in bond lengths
-  var AMBIENT_K = 0.04;              // soft springs: the pulse stays local and breathes instead of racing off
-  var AMBIENT_DAMP = 0.028;          // visible for about 2-2.5 s
-  var AMBIENT_LIVE = 2600;           // ms a pulse stays visible
-  var AMBIENT_FRAME = 1000 / 24;     // frame interval while a pulse is alive and the pointer is idle
+  var AMBIENT_AMP = 3.6;             // a click is 5.5; measured ~70% of its lit area, hot area and duration
+  var AMBIENT_SIGMA = 2.2;           // pulse width, in bond lengths, as a click
+  var AMBIENT_SIGMA_MAX = 0.085;     // ... but at most this fraction of the shorter viewport side
+  var AMBIENT_K = K;
+  var AMBIENT_DAMP = DAMP;
+  var AMBIENT_LIVE = 900;            // ms a pulse is visible
+  var AMBIENT_FRAME = 0;             // frame interval while a pulse is visible (0: every refresh, like a click)
 
   var COUPLE = 0.8;    // lower layer amplitude relative to the upper layer
   var LAG = 0.3;       // lower layer follows with this fraction per step (~3 steps, 50 ms)
@@ -76,18 +94,33 @@
   var ALPHA = [0.13, 0.2, 0.3, 0.44, 0.6];
   var STROKE = ALPHA.map(function (a) { return 'rgba(' + RGB + ', ' + a + ')'; });
   var FILL = ALPHA.map(function (a) { return 'rgba(' + RGB + ', ' + Math.min(1, a + 0.22) + ')'; });
-  // Lit waves, drawn additively: [ambient cyan, pointer red]. Level 0 is never lit.
+  // Lit waves, drawn additively: [ambient cyan, pointer red], one
+  // [r, g, b, alpha] per brightness level (level 0 is never lit). The lower
+  // layer uses the same steps at LOW_GLOW of the alpha.
   var LIT_STROKE = [
-    [null, 'rgba(57, 213, 255, 0.34)', 'rgba(57, 213, 255, 0.48)', 'rgba(64, 222, 255, 0.64)', 'rgba(120, 236, 255, 0.8)'],
-    [null, 'rgba(255, 42, 42, 0.3)', 'rgba(255, 48, 40, 0.44)', 'rgba(255, 64, 48, 0.6)', 'rgba(255, 120, 96, 0.78)']
+    [null, [57, 213, 255, 0.34], [57, 213, 255, 0.48], [64, 222, 255, 0.64], [120, 236, 255, 0.8]],
+    [null, [255, 42, 42, 0.3], [255, 48, 40, 0.44], [255, 64, 48, 0.6], [255, 120, 96, 0.78]]
   ];
   var LIT_FILL = [
-    [null, null, 'rgba(79, 227, 255, 0.6)', 'rgba(130, 238, 255, 0.8)', 'rgba(214, 248, 255, 0.92)'],
-    [null, null, 'rgba(255, 70, 56, 0.6)', 'rgba(255, 130, 110, 0.8)', 'rgba(255, 214, 204, 0.92)']
+    [null, null, [79, 227, 255, 0.6], [130, 238, 255, 0.8], [214, 248, 255, 0.92]],
+    [null, null, [255, 70, 56, 0.6], [255, 130, 110, 0.8], [255, 214, 204, 0.92]]
   ];
   var LIT_HALO = [
-    [null, null, null, 'rgba(57, 213, 255, 0.09)', 'rgba(79, 227, 255, 0.14)'],
-    [null, null, null, 'rgba(255, 36, 36, 0.09)', 'rgba(255, 50, 40, 0.14)']
+    [null, null, null, [57, 213, 255, 0.09], [79, 227, 255, 0.14]],
+    [null, null, null, [255, 36, 36, 0.09], [255, 50, 40, 0.14]]
+  ];
+  var LOW_GLOW = 0.88;
+  var LOW_LEVEL = 1 / 0.7; // the lower layer's displacement is COUPLE times, and lags: read its level as if it did not
+  function palette(rows, scale) {
+    return rows.map(function (row) {
+      return row.map(function (c) {
+        return c ? 'rgba(' + c[0] + ', ' + c[1] + ', ' + c[2] + ', ' + (c[3] * scale).toFixed(3) + ')' : null;
+      });
+    });
+  }
+  var GLOW = [
+    { stroke: palette(LIT_STROKE, 1), fill: palette(LIT_FILL, 1), halo: palette(LIT_HALO, 1) },
+    { stroke: palette(LIT_STROKE, LOW_GLOW), fill: palette(LIT_FILL, LOW_GLOW), halo: palette(LIT_HALO, LOW_GLOW) }
   ];
 
   var reduceMQ = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
@@ -101,8 +134,8 @@
   var cache = document.createElement('canvas');
 
   var running = false, raf = 0, timer = 0, last = 0, lastDraw = 0, acc = 0, lastKick = -1e9;
-  var ptr = { x: 0, y: 0, lx: 0, ly: 0, known: false, inside: false, moved: false, pulse: null, scroll: 0 };
-  var ambientAt = 0, ambientQueue = [], lastAmbient = -1e9, lastInput = -1e9;
+  var ptr = { x: 0, y: 0, lx: 0, ly: 0, known: false, inside: false, moved: false, pulse: null, scroll: 0, dir: 1, sweep: 0, lastScroll: -1e9 };
+  var ambientAt = 0, ambientQueue = [], ambientStarts = [], lastAmbient = -1e9, lastInput = -1e9;
 
   function field(k, damp, noise) {
     return {
@@ -339,6 +372,7 @@
   function draw() {
     var i, j, k, p, q, m2, ux, uy, ax, ay, rx, ry, f, L, c, e;
     var lit = LIT_MIN * LIT_MIN, ua = amb.alive, ur = red.alive;
+    var lowLit = lit * 0.25; // 0.3 px: the lower layer moves less (COUPLE, lagged), so its lit threshold is lower
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(cache, 0, 0);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -361,10 +395,13 @@
       PY[i] = Y[i] + uy;
     }
 
-    // paths[c][L]: c = 0 base, 1 ambient, 2 pointer.
-    var lines = [[], [], []], dots = [[], [], []];
+    // paths[c][L]: c = 0 base, 1 ambient, 2 pointer; low*: lower layer.
+    var lines = [[], [], []], dots = [[], [], []], lowLines = [null, [], []], lowDots = [null, [], []];
     for (c = 0; c < 3; c++) {
-      for (L = 0; L < 5; L++) { lines[c].push(new Path2D()); dots[c].push(new Path2D()); }
+      for (L = 0; L < 5; L++) {
+        lines[c].push(new Path2D()); dots[c].push(new Path2D());
+        if (c) { lowLines[c].push(new Path2D()); lowDots[c].push(new Path2D()); }
+      }
     }
     var used = [false, false, false];
     for (k = 0; k < nBonds; k++) {
@@ -384,8 +421,8 @@
     if (ua || ur) {
       for (j = 0; j < nb; j++) {
         ux = 0; uy = 0; c = 0;
-        if (ua) { ax = LAX[j]; ay = LAY[j]; ux += ax; uy += ay; if (ax * ax + ay * ay > lit) c = 1; }
-        if (ur) { rx = LRX[j]; ry = LRY[j]; ux += rx; uy += ry; if (rx * rx + ry * ry > lit) c = 2; }
+        if (ua) { ax = LAX[j]; ay = LAY[j]; ux += ax; uy += ay; if (ax * ax + ay * ay > lowLit) c = 1; }
+        if (ur) { rx = LRX[j]; ry = LRY[j]; ux += rx; uy += ry; if (rx * rx + ry * ry > lowLit) c = 2; }
         m2 = ux * ux + uy * uy;
         LE[j] = m2; LCLS[j] = c;
         if (m2 > UMAX * UMAX) { f = UMAX / Math.sqrt(m2); ux *= f; uy *= f; }
@@ -396,16 +433,17 @@
         p = LBA[k]; q = LBB[k];
         c = LCLS[p] > LCLS[q] ? LCLS[p] : LCLS[q];
         if (!c) continue;
-        L = level(Math.sqrt(LE[p] > LE[q] ? LE[p] : LE[q]));
+        // Level as if undamped by the coupling; overall it comes out at ~80% of the upper layer.
+        L = level(Math.sqrt(LE[p] > LE[q] ? LE[p] : LE[q]) * LOW_LEVEL);
         if (!L) continue;
         used[c] = true;
-        lines[c][L].moveTo(LPX[p], LPY[p]);
-        lines[c][L].lineTo(LPX[q], LPY[q]);
+        lowLines[c][L].moveTo(LPX[p], LPY[p]);
+        lowLines[c][L].lineTo(LPX[q], LPY[q]);
       }
       for (j = 0; j < nb; j++) {
         if (!LCLS[j]) continue;
-        L = level(Math.sqrt(LE[j]));
-        if (L >= 2) dots[LCLS[j]][L].rect(LPX[j] - 0.8, LPY[j] - 0.8, 1.6, 1.6);
+        L = level(Math.sqrt(LE[j]) * LOW_LEVEL);
+        if (L >= 2) lowDots[LCLS[j]][L].rect(LPX[j] - 0.8, LPY[j] - 0.8, 1.6, 1.6);
       }
     }
 
@@ -423,49 +461,85 @@
       if (!used[c]) continue;
       e = c - 1;
       ctx.globalCompositeOperation = 'lighter';
-      ctx.lineWidth = 3.5;
-      for (L = 3; L < 5; L++) { ctx.strokeStyle = LIT_HALO[e][L]; ctx.stroke(lines[c][L]); }
-      ctx.lineWidth = 1;
-      for (L = 1; L < 5; L++) { ctx.strokeStyle = LIT_STROKE[e][L]; ctx.stroke(lines[c][L]); }
-      for (L = 2; L < 5; L++) { ctx.fillStyle = LIT_FILL[e][L]; ctx.fill(dots[c][L]); }
+      for (var layer = 0; layer < 2; layer++) {
+        var g = GLOW[layer], ls = layer ? lowLines[c] : lines[c], ds = layer ? lowDots[c] : dots[c];
+        ctx.lineWidth = 3.5;
+        for (L = 3; L < 5; L++) { ctx.strokeStyle = g.halo[e][L]; ctx.stroke(ls[L]); }
+        ctx.lineWidth = 1;
+        for (L = 1; L < 5; L++) { ctx.strokeStyle = g.stroke[e][L]; ctx.stroke(ls[L]); }
+        for (L = 2; L < 5; L++) { ctx.fillStyle = g.fill[e][L]; ctx.fill(ds[L]); }
+      }
       ctx.globalCompositeOperation = 'source-over';
     }
   }
 
   function rand(a) { return a[0] + a[1] * Math.random(); }
 
-  function spot() {
-    return [W * (0.08 + 0.84 * Math.random()), H * (0.08 + 0.84 * Math.random())];
+  // A random point away from the edges and at least AMBIENT_SPACING of the
+  // shorter side from every pulse that is still visible or queued; null if
+  // none is found in a few tries.
+  function spot(now) {
+    var min = AMBIENT_SPACING * Math.min(W, H), min2 = min * min, i, k;
+    for (k = 0; k < 12; k++) {
+      var x = W * (0.08 + 0.84 * Math.random()), y = H * (0.08 + 0.84 * Math.random()), ok = true;
+      for (i = 0; i < ambientStarts.length && ok; i++) {
+        var a = ambientStarts[i];
+        if (a[2] > now - AMBIENT_LIVE && (a[0] - x) * (a[0] - x) + (a[1] - y) * (a[1] - y) < min2) ok = false;
+      }
+      if (ok) return [x, y];
+    }
+    return null;
+  }
+
+  // Interval to the next pulse: longer on smaller viewports, so the number of
+  // pulses per screen area stays about the same.
+  function interval() {
+    var f = Math.sqrt(AMBIENT_REF_AREA / (W * H));
+    f = f < 1 ? 1 : f > AMBIENT_SLOWEST ? AMBIENT_SLOWEST : f;
+    return f * AMBIENT_EVERY[0] + AMBIENT_EVERY[1] * Math.random();
   }
 
   // Start the ambient pulses that are due, unless the pointer was used in the
-  // last AMBIENT_PAUSE ms. Sometimes one or two more follow at other spots.
+  // last AMBIENT_PAUSE ms. On wide screens one or two more may follow
+  // elsewhere, never sooner than AMBIENT_GAP after the previous one.
   function ambient(now) {
+    if (now >= ambientAt) {
+      var s0 = now - lastInput < AMBIENT_PAUSE ? null : spot(now);
+      if (now - lastInput < AMBIENT_PAUSE) {
+        ambientAt = lastInput + AMBIENT_PAUSE + 800 * Math.random();
+      } else if (!s0) {
+        ambientAt = now + 300;
+      } else {
+        var t = now;
+        pulse(s0[0], s0[1], t, 0.9 + 0.2 * Math.random());
+        for (var e = 0; W >= AMBIENT_EXTRA_MIN_W && e < 2 && Math.random() < AMBIENT_EXTRA[e]; e++) {
+          var s1 = spot(now);
+          if (!s1) break;
+          t += AMBIENT_GAP + 400 * Math.random();
+          pulse(s1[0], s1[1], t, 0.8 + 0.2 * Math.random());
+        }
+        ambientQueue.sort(function (a, b) { return a[2] - b[2]; });
+        ambientAt = Math.max(now + interval(), t + AMBIENT_GAP);
+      }
+    }
+    var sigma = Math.min(AMBIENT_SIGMA * bond, AMBIENT_SIGMA_MAX * Math.min(W, H));
     while (ambientQueue.length && ambientQueue[0][2] <= now) {
       var a = ambientQueue.shift();
-      kick(amb, a[0], a[1], AMBIENT_AMP * a[3], AMBIENT_SIGMA * bond);
+      kick(amb, a[0], a[1], AMBIENT_AMP * a[3], sigma);
       lastAmbient = now;
     }
-    if (now < ambientAt) return;
-    if (now - lastInput < AMBIENT_PAUSE) {
-      ambientAt = lastInput + AMBIENT_PAUSE + 800 * Math.random();
-      return;
-    }
-    var s = spot();
-    kick(amb, s[0], s[1], AMBIENT_AMP * (0.85 + 0.3 * Math.random()), AMBIENT_SIGMA * bond);
-    lastAmbient = now;
-    var t = now;
-    for (var e = 0; e < 2 && Math.random() < AMBIENT_EXTRA[e]; e++) {
-      s = spot();
-      t += 250 + 650 * Math.random();
-      ambientQueue.push([s[0], s[1], t, 0.7 + 0.3 * Math.random()]);
-    }
-    ambientAt = now + rand(AMBIENT_EVERY);
   }
 
-  // Minimum time between frames: every refresh for 3 s after pointer input,
-  // 24 fps while an ambient pulse is visible, then 24 fps, and 12 fps once
-  // the pointer has been idle for 10 s and no pulse is visible.
+  // One ambient pulse: a single kick at (x, y) at time t.
+  function pulse(x, y, t, scale) {
+    ambientStarts.push([x, y, t]);
+    if (ambientStarts.length > 8) ambientStarts.shift();
+    ambientQueue.push([x, y, t, scale]);
+  }
+
+  // Minimum time between frames: every refresh for 3 s after pointer input
+  // and while an ambient pulse is visible, then 24 fps, and 12 fps once the
+  // pointer has been idle for 10 s and no pulse is visible.
   function pace(now) {
     var quiet = now - lastKick;
     if (quiet <= IDLE_AFTER) return 0;
@@ -522,13 +596,21 @@
       }
       ptr.lx = ptr.x; ptr.ly = ptr.y; ptr.moved = false;
     }
-    // Scrolling moves the page under a resting pointer: it counts as pointer
-    // movement at the last known pointer (or touch) position, at most one
-    // kick per frame.
+    // Scrolling: the virtual pointer sweeps with the content from the last
+    // known pointer (or touch) position, one kick per frame (see SCROLL_STEP).
     if (ptr.scroll) {
-      var x = ptr.known ? ptr.x : W / 2, y = ptr.known ? ptr.y : H / 2;
-      kick(red, x, y, Math.min(ptr.scroll, 40) * SCROLL_GAIN, 1.8 * bond);
+      var travel = ptr.scroll < SCROLL_STEP[0] ? SCROLL_STEP[0] : ptr.scroll > SCROLL_STEP[1] ? SCROLL_STEP[1] : ptr.scroll;
+      // Sparse events (a wheel notch, a slow drag) count for the frames
+      // since the previous one, up to 4, so the wave is as bright as for a
+      // steady stream of small deltas.
+      var gap = now - ptr.lastScroll, frames = gap > 200 ? 1 : Math.min(4, Math.max(1, Math.round(gap / 16.7)));
+      if (gap > 200) ptr.sweep = 0;
+      ptr.sweep -= ptr.dir * travel; // content moves up when the page scrolls down
+      if (Math.abs(ptr.sweep) > SWEEP * bond) ptr.sweep = 0;
+      var x = ptr.known ? ptr.x : W / 2, y = (ptr.known ? ptr.y : H / 2) + ptr.sweep;
+      kick(red, x, y, Math.max(travel, frames * SCROLL_STEP[0]) * SCROLL_GAIN, 1.5 * bond);
       ptr.scroll = 0;
+      ptr.lastScroll = now;
       lastKick = now;
     }
 
@@ -552,6 +634,7 @@
       // Also after the tab comes back: the first pulse follows shortly, never at once.
       ambientAt = last + rand(AMBIENT_FIRST);
       ambientQueue = [];
+      ambientStarts = [];
       raf = requestAnimationFrame(frame);
     } else if (!go && running) {
       running = false;
@@ -607,11 +690,12 @@
 
   var scrollY0 = window.scrollY || window.pageYOffset || 0;
   window.addEventListener('scroll', function () {
-    var y = window.scrollY || window.pageYOffset || 0, dy = Math.abs(y - scrollY0);
+    var y = window.scrollY || window.pageYOffset || 0, dy = y - scrollY0;
     scrollY0 = y;
-    if (!running || dy < 0.5) return;
+    if (!running || (dy < 0.5 && dy > -0.5)) return;
     input();
-    ptr.scroll += dy;
+    ptr.scroll += dy < 0 ? -dy : dy;
+    ptr.dir = dy < 0 ? -1 : 1;
     wake();
   }, { passive: true });
 
