@@ -158,18 +158,15 @@ sup {
   height: 100vh;
   height: 100lvh;
   pointer-events: none;
-  transition: opacity 0.6s ease;
 }
 
-/* Below the hero the lattice is dimmed so that body text stays easy to read. */
-.past-hero #lattice {
-  opacity: 0.5;
-}
-
+/* The lattice is equally bright on every section. Text keeps a soft halo in
+   the page colour, so lit bonds pass behind the glyphs without crossing them. */
 main,
 .site-footer {
   position: relative;
   z-index: 1;
+  text-shadow: 0 0 3px var(--bg), 0 0 8px var(--bg), 0 0 14px var(--bg);
 }
 
 .hero {

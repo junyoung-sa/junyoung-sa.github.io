@@ -1,4 +1,4 @@
-// Header background once the hero has scrolled away, the lattice dimming below the hero, and the current section in the nav.
+// Header background once the hero has scrolled away, and the current section in the nav.
 (function () {
   'use strict';
   if (!('IntersectionObserver' in window)) return;
@@ -9,12 +9,6 @@
     new IntersectionObserver(function (entries) {
       header.classList.toggle('is-scrolled', !entries[entries.length - 1].isIntersecting);
     }, { rootMargin: '-56px 0px 0px 0px' }).observe(hero);
-
-    // Dim the lattice once most of the hero has scrolled away (see #lattice in the CSS).
-    new IntersectionObserver(function (entries) {
-      var e = entries[entries.length - 1];
-      document.documentElement.classList.toggle('past-hero', e.intersectionRatio < 0.5);
-    }, { threshold: [0, 0.5, 1] }).observe(hero);
   }
 
   var links = {};
